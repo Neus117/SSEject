@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from . import disk_attr, disk_query, pnp, winproc
+from . import disk_attr, disk_query, owners, pnp, winproc
 from .i18n import L
 
 #: 等待盘符消失的上限（秒）
@@ -62,9 +62,12 @@ class EjectResult:
     success: bool
     stage: str
     details: List[str] = field(default_factory=list)
+    #: 失败时"谁占着这个卷"（例如 \xplorer.exe（PID 1234）\），查不到就是空串
+    owners: str = ""
 
     def as_dict(self) -> dict:
-        return {"success": self.success, "stage": self.stage, "details": self.details}
+        return {"success": self.success, "stage": self.stage,
+                "details": self.details, "owners": self.owners}
 
 
 def letter_present(letter: str) -> bool:
@@ -236,11 +239,21 @@ def eject_disk(disk: disk_query.DiskInfo,
                      f"Device removal stage took {time.perf_counter() - started:.2f} s"))
     details.append(L("设备保持原状，可以稍后重试。",
                      "Device left untouched; try again later."))
-    return EjectResult(False, "device_veto", details)
+    # 被拒了才知道要查占用者：句柄枚举有成本，放失败路径上
+    holders = owners.describe(disk.letters)
+    if holders:
+        details.append(holders)
+    return EjectResult(False, "device_veto", details, owners=holders)
 
 
-def stage_hint(stage: str) -> str:
-    """把阶段名翻译成用户能看懂的一句话。"""
+def stage_hint(stage: str, holders: str = "") -> str:
+    """把阶段名翻译成用户能看懂的一句话；`holders` 是查到的占用者。"""
+    if stage == "device_veto" and holders:
+        return L(f"{holders}。已保持原状；关掉该程序（或等它自己释放这块卷）再点一次「弹出」。"
+                 f"若资源管理器里看不到盘符，重新插拔一次即可恢复。",
+                 f"{holders}. The device was left untouched; close that program (or wait for it "
+                 f"to release the volume) and eject again. If the drive letter disappears "
+                 f"from Explorer, re-plug once to recover.")
     return {
         "shell_com": L("系统已弹出该设备，可以拔下。",
                        "The system ejected the device; it can be unplugged."),

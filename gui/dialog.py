@@ -47,11 +47,27 @@ def wrap_text(text: str, font, max_px: int) -> str:
             if char in _NO_LINE_START:
                 lines.append(current + char)
                 current = ""
-            else:
-                lines.append(current)
-                current = char
+                continue
+            # 英文单词不从中间断开：把行尾那个词整体挪到下一行
+            # （否则 “Windows” 会变成 “Window / s” 这种读者一眼就看出是机器折的）
+            if _is_word_char(char):
+                cut = len(current.rstrip())
+                while cut > 0 and _is_word_char(current[cut - 1]):
+                    cut -= 1
+                if 0 < cut < len(current.rstrip()) \
+                        and font.measure(current[cut:].rstrip() + char) <= max_px:
+                    lines.append(current[:cut].rstrip())
+                    current = current[cut:].lstrip() + char
+                    continue
+            lines.append(current)
+            current = char
         lines.append(current)
     return "\n".join(lines)
+
+
+def _is_word_char(char: str) -> bool:
+    """ASCII 字母/数字/常见路径符号：这些字符之间的换行算“词内断开”。"""
+    return bool(char) and char.isascii() and (char.isalnum() or char in "-_.:/\\")
 
 
 #: 最近一次创建的对话框工厂。异常兜底（app.py 的 excepthook）拿不到主窗口

@@ -677,7 +677,7 @@ class MainWindow:
         )
         for line in result.details:
             self._log(line, "info", with_time=False)
-        hint = eject.stage_hint(result.stage)
+        hint = eject.stage_hint(result.stage, getattr(result, "owners", ""))
         if hint:
             self._log(hint, "ok" if success else "warn")
         self.status_var.set(L("已弹出", "Ejected") if success

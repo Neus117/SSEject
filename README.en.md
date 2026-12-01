@@ -71,7 +71,7 @@ Included by default:
 |---|---|
 | Disk list | Disk number / model / drive letters / size / type (external · internal) / online state |
 | One-click eject | Uses the device's Shell "eject" verb when it has one; otherwise asks the system to remove it safely every 0.4 s, up to 10 s |
-| Occupancy check | Before ejecting, checks whether the volume can be locked exclusively — so "a file handle is open" and "the volume is still mounted" are reported separately |
+| Occupancy check | Before ejecting, checks whether the volume can be locked exclusively; when the system refuses, it **names the process that holds the disk** (name + PID) instead of just saying "the device is in use" |
 | Staged log | Duration of every stage and the raw reason for every veto; clear it or open the log file |
 | Quiet on success | A success is one log line; only failures raise a dialog with a next step |
 | Light and dark | Follows the system, or pin one in Settings; dialogs and icons are drawn in-house, so the look is consistent |

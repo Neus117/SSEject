@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import disk_query, diskpart_ops, eject, winproc  # noqa: E402
+from core import disk_query, diskpart_ops, eject, owners, winproc  # noqa: E402
 
 
 class DiskpartStateTest(unittest.TestCase):
@@ -428,3 +428,77 @@ class WarningTriangleGeometryTest(unittest.TestCase):
             for pa, pb in zip(a["inner"], b["inner"]):
                 self.assertAlmostEqual(pa[0], pb[0], places=6)
                 self.assertAlmostEqual(pa[1], pb[1], places=6)
+
+
+class OwnersDescribeTest(unittest.TestCase):
+    """占用者文案：查得到就点名、查不到返回空串（调用方退回通用文案）。"""
+
+    def test_describe_names_holders(self):
+        with mock.patch.object(owners, "volume_devices", return_value={"H": "\\Device\\HarddiskVolume7"}), \
+                mock.patch.object(owners, "holders", return_value=[(1234, "explorer.exe"),
+                                                                   (99, "SearchIndexer.exe")]):
+            text = owners.describe(["H"])
+        self.assertIn("explorer.exe", text)
+        self.assertIn("1234", text)
+        self.assertIn("SearchIndexer.exe", text)
+
+    def test_describe_empty_when_nobody(self):
+        with mock.patch.object(owners, "volume_devices", return_value={"H": "\\Device\\X"}), \
+                mock.patch.object(owners, "holders", return_value=[]):
+            self.assertEqual(owners.describe(["H"]), "")
+
+    def test_describe_empty_when_volume_unknown(self):
+        with mock.patch.object(owners, "volume_devices", return_value={}):
+            self.assertEqual(owners.describe(["Q"]), "")
+
+    def test_describe_survives_enumeration_error(self):
+        with mock.patch.object(owners, "volume_devices", return_value={"H": "\\Device\\X"}), \
+                mock.patch.object(owners, "holders", side_effect=OSError("boom")):
+            self.assertEqual(owners.describe(["H"]), "")
+
+    def test_describe_caps_the_list(self):
+        many = [(index, f"prog{index}.exe") for index in range(10)]
+        with mock.patch.object(owners, "volume_devices", return_value={"H": "\\Device\\X"}), \
+                mock.patch.object(owners, "holders", return_value=many):
+            text = owners.describe(["H"])
+        self.assertEqual(text.count("PID"), owners.MAX_LISTED)
+        self.assertIn("4", text)   # 剩下 4 个用“等 N 个进程”收尾
+
+
+class StageHintOwnersTest(unittest.TestCase):
+    """提示语：有占用者就点名，没有就退回通用文案。"""
+
+    def test_hint_with_holders(self):
+        hint = eject.stage_hint("device_veto", "占用者：explorer.exe（PID 1234）")
+        self.assertIn("explorer.exe", hint)
+        self.assertIn("1234", hint)
+        self.assertNotIn("通常是资源管理器还开着该盘", hint)
+
+    def test_hint_without_holders_is_generic(self):
+        hint = eject.stage_hint("device_veto")
+        self.assertIn("仍在使用中", hint)
+
+    def test_result_carries_owners(self):
+        result = eject.EjectResult(False, "device_veto", ["x"], owners="占用者：a.exe（PID 1）")
+        self.assertEqual(result.as_dict()["owners"], "占用者：a.exe（PID 1）")
+
+
+class WrapTextTest(unittest.TestCase):
+    """对话框折行不能把英文单词从中间劈开（“Windows” 不许变成 “Window / s”）。"""
+
+    class _Font:
+        def measure(self, text):
+            return len(text) * 10
+
+    def test_keeps_latin_words_whole(self):
+        from gui.dialog import wrap_text
+        text = "通常是资源管理器还开着该盘，或 Windows 搜索正在索引"
+        wrapped = wrap_text(text, self._Font(), 200)
+        for line in wrapped.splitlines():
+            self.assertFalse(line.rstrip().endswith("Window"), wrapped)
+            self.assertFalse(line.lstrip().startswith("s 搜索"), wrapped)
+
+    def test_breaks_very_long_token(self):
+        from gui.dialog import wrap_text
+        wrapped = wrap_text("x" * 30, self._Font(), 100)
+        self.assertGreater(len(wrapped.splitlines()), 1)
