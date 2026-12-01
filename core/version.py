@@ -13,7 +13,7 @@ APP_SUBTITLE_ZH = "可移动磁盘弹出工具"
 APP_SUBTITLE_EN = "Portable Disk Eject Tool"
 
 #: 版本号
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 #: 项目主页（发布后替换为实际仓库地址）
 PROJECT_URL = "https://github.com/Neus117/SSEject"

@@ -56,7 +56,7 @@ To remove it, delete the exe and the `%LOCALAPPDATA%\SSEject` folder.
 
 ## Quick start
 
-1. Download `SSEject_v1.0.0.exe` from [Releases](https://github.com/Neus117/SSEject/releases)
+1. Download `SSEject_v1.0.1.exe` from [Releases](https://github.com/Neus117/SSEject/releases)
 2. Double-click it (it asks for administrator rights)
 3. Select the disk, click **Eject**, and unplug when the log says it is safe
 
@@ -111,7 +111,7 @@ wait behind the startup snapshot.
 
 | | |
 |---|---|
-| **Download** | Get `SSEject_v1.0.0.exe` from [Releases](https://github.com/Neus117/SSEject/releases); double-click, no install |
+| **Download** | Get `SSEject_v1.0.1.exe` from [Releases](https://github.com/Neus117/SSEject/releases); double-click, no install |
 | **Rights** | Double-clicking asks for administrator rights; declining starts read-only mode (view only, no eject) |
 | **Where files land** | `%LOCALAPPDATA%\SSEject\`: `settings.json` (theme / language), `app.log` (UTF-8 with BOM, rotated at 1 MB), `last-disks.json` (snapshot of the previous query, only used to fill the list instantly at startup) |
 | **Run at logon** | `Win+R` → `shell:startup` → drop a shortcut to the exe there |

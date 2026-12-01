@@ -53,7 +53,7 @@
 
 ## 快速开始
 
-1. 到 [Releases](https://github.com/Neus117/SSEject/releases) 下载 `SSEject_v1.0.0.exe`
+1. 到 [Releases](https://github.com/Neus117/SSEject/releases) 下载 `SSEject_v1.0.1.exe`
 2. 双击运行（会请求管理员权限）
 3. 选中要弹出的磁盘，点「弹出」，看到日志里写 **可以拔下** 就拔掉
 
@@ -106,7 +106,7 @@
 
 | | |
 |---|---|
-| **下载** | 到 [Releases](https://github.com/Neus117/SSEject/releases) 下载 `SSEject_v1.0.0.exe`，双击即用，无需安装 |
+| **下载** | 到 [Releases](https://github.com/Neus117/SSEject/releases) 下载 `SSEject_v1.0.1.exe`，双击即用，无需安装 |
 | **权限** | 双击会请求管理员权限；拒绝后进入只读模式（能看不能弹出） |
 | **文件落在哪** | `%LOCALAPPDATA%\SSEject\`：`settings.json`（主题 / 语言）、`app.log`（UTF-8 带 BOM、1 MB 轮转）、`last-disks.json`（上次查询快照，只为启动时秒出列表） |
 | **开机自启** | `Win+R` → `shell:startup` → 把 exe 的快捷方式放进去 |

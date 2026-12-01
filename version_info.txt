@@ -2,8 +2,8 @@
 # 改版本号时同时改 core/version.py 的 APP_VERSION。
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(1, 0, 1, 0),
+    prodvers=(1, 0, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'Neus117'),
           StringStruct('FileDescription', 'SSEject 可移动磁盘弹出工具'),
-          StringStruct('FileVersion', '1.0.0'),
+          StringStruct('FileVersion', '1.0.1'),
           StringStruct('InternalName', 'SSEject'),
           StringStruct('LegalCopyright', 'Copyright (c) 2026 Neus117. MIT License.'),
           StringStruct('OriginalFilename', 'SSEject.exe'),
           StringStruct('ProductName', 'SSEject'),
-          StringStruct('ProductVersion', '1.0.0'),
+          StringStruct('ProductVersion', '1.0.1'),
           StringStruct('Comments', 'Sure & Swift Eject Tool for portable disks'),
         ],
       ),
