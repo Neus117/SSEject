@@ -62,12 +62,16 @@ class EjectResult:
     success: bool
     stage: str
     details: List[str] = field(default_factory=list)
-    #: 失败时"谁占着这个卷"（例如 \xplorer.exe（PID 1234）\），查不到就是空串
+    #: 失败时“谁占着这个卷”的整段说明（含完整路径与结束命令），查不到就是空串
     owners: str = ""
+    #: 结构化的占用者（弹窗里的“结束并重试”按钮要用）
+    holders: tuple = ()
 
     def as_dict(self) -> dict:
-        return {"success": self.success, "stage": self.stage,
-                "details": self.details, "owners": self.owners}
+        return {"success": self.success, "stage": self.stage, "details": self.details,
+                "owners": self.owners,
+                "holders": [{"pid": item.pid, "name": item.name, "path": item.path}
+                            for item in self.holders]}
 
 
 def letter_present(letter: str) -> bool:
@@ -240,20 +244,23 @@ def eject_disk(disk: disk_query.DiskInfo,
     details.append(L("设备保持原状，可以稍后重试。",
                      "Device left untouched; try again later."))
     # 被拒了才知道要查占用者：句柄枚举有成本，放失败路径上
-    holders = owners.describe(disk.letters)
-    if holders:
-        details.append(holders)
-    return EjectResult(False, "device_veto", details, owners=holders)
+    found = owners.find(disk.letters)
+    holders_text = owners._render(found) if found else ""
+    if holders_text:
+        details.append(holders_text)
+    return EjectResult(False, "device_veto", details, owners=holders_text,
+                       holders=tuple(found))
 
 
 def stage_hint(stage: str, holders: str = "") -> str:
     """把阶段名翻译成用户能看懂的一句话；`holders` 是查到的占用者。"""
     if stage == "device_veto" and holders:
-        return L(f"{holders}。已保持原状；关掉该程序（或等它自己释放这块卷）再点一次「弹出」。"
-                 f"若资源管理器里看不到盘符，重新插拔一次即可恢复。",
-                 f"{holders}. The device was left untouched; close that program (or wait for it "
-                 f"to release the volume) and eject again. If the drive letter disappears "
-                 f"from Explorer, re-plug once to recover.")
+        tail = L("已保持原状；关掉占用它的程序（或等它自己释放这块卷）再点一次「弹出」。"
+                 "若资源管理器里看不到盘符，重新插拔一次即可恢复。",
+                 "The device was left untouched; close the program holding it (or wait for it "
+                 "to release the volume) and eject again. If the drive letter disappears from "
+                 "Explorer, re-plug once to recover.")
+        return holders + "\n\n" + tail
     return {
         "shell_com": L("系统已弹出该设备，可以拔下。",
                        "The system ejected the device; it can be unplugged."),

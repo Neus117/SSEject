@@ -23,6 +23,7 @@ import os
 import threading
 import time
 from ctypes import wintypes
+from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from . import i18n
@@ -38,6 +39,7 @@ STATUS_BUFFER_OVERFLOW = 0x80000005
 
 PROCESS_DUP_HANDLE = 0x0040
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_TERMINATE = 0x0001
 DUPLICATE_SAME_ACCESS = 0x0002
 FILE_TYPE_ANY = 0
 
@@ -212,7 +214,7 @@ def volume_devices(letters: Iterable[str]) -> Dict[str, str]:
     return result
 
 
-def _process_name(pid: int) -> str:
+def _process_path(pid: int) -> str:
     kernel32 = _kernel32()
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -227,13 +229,33 @@ def _process_name(pid: int) -> str:
         buffer = ctypes.create_unicode_buffer(1024)
         size = wintypes.DWORD(1024)
         if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return os.path.basename(buffer.value)
+            return buffer.value
         return ""
     finally:
         kernel32.CloseHandle(handle)
 
 
-def holders(device_paths: Iterable[str], timeout: float = 1.5) -> List[Tuple[int, str]]:
+@dataclass(frozen=True)
+class Holder:
+    """一个占用者：进程名、PID、可执行文件全路径（拿不到路径时为空串）。"""
+
+    pid: int
+    name: str
+    path: str
+
+
+#: 这些进程不该建议用户强杀：杀 csrss/lsass 会直接重启，杀 svchost 会拖垮一批服务
+CRITICAL_PROCESSES = {
+    "system", "system idle process", "registry", "smss.exe", "csrss.exe",
+    "wininit.exe", "services.exe", "lsass.exe", "winlogon.exe", "svchost.exe",
+}
+
+
+def _is_critical(holder: Holder) -> bool:
+    return holder.pid <= 4 or holder.name.lower() in CRITICAL_PROCESSES
+
+
+def holders(device_paths: Iterable[str], timeout: float = 1.5) -> List[Holder]:
     """返回占用这些设备对象的进程 ``[(pid, exe 名)]``（共享同一卷的句柄也算）。
 
     ``timeout`` 是硬预算：句柄表可能有十万条，超时就带着已找到的结果返回。
@@ -306,24 +328,68 @@ def holders(device_paths: Iterable[str], timeout: float = 1.5) -> List[Tuple[int
             if process:
                 kernel32.CloseHandle(wintypes.HANDLE(process))
 
-    result: List[Tuple[int, str]] = []
+    result: List[Holder] = []
     for pid in found:
-        result.append((pid, _process_name(pid) or f"PID {pid}"))
-    result.sort(key=lambda item: (item[1].lower(), item[0]))
+        path = _process_path(pid)
+        name = os.path.basename(path) if path else f"PID {pid}"
+        result.append(Holder(pid=pid, name=name, path=path))
+    result.sort(key=lambda item: (item.name.lower(), item.pid))
     return result
 
 
-#: 最多点名几个进程（再多用户也读不完，日志里也只放这一行）
+#: 最多点名几个进程（再多用户也读不完）
 MAX_LISTED = 6
 
 
-def describe(letters: Iterable[str], timeout: float = 1.5) -> str:
-    """一句话说清谁占着这些盘符；查不到返回空串（调用方退回通用文案）。"""
+def _line_zh(holder: Holder) -> str:
+    path = holder.path or "路径不可用（权限不足）"
+    return f"{holder.name}（PID {holder.pid}）\n  {path}"
+
+
+def _line_en(holder: Holder) -> str:
+    path = holder.path or "path unavailable (insufficient rights)"
+    return f"{holder.name} (PID {holder.pid})\n  {path}"
+
+
+def _render(owners: List[Holder]) -> str:
+    """多行文本：每个占用者一行名字 + 一行完整路径，末尾给可直接粘贴的结束命令。"""
+    listed = owners[:MAX_LISTED]
+    extra = len(owners) - len(listed)
+    killable = [holder for holder in listed if not _is_critical(holder)]
+    critical = [holder for holder in listed if _is_critical(holder)]
+    zh = i18n.language() == "zh"
+    parts: List[str] = []
+    head = "占用者：" if zh else "Held by:"
+    body = "\n".join((_line_zh if zh else _line_en)(holder) for holder in listed)
+    if extra > 0:
+        body += (f"\n…… 另有 {extra} 个进程" if zh else f"\n... and {extra} more")
+    parts.append(head + "\n" + body)
+    if killable:
+        ids = ",".join(str(holder.pid) for holder in killable)
+        if zh:
+            parts.append("关闭它们的 PowerShell 命令（强制结束会丢失未保存的数据）：\n"
+                         f"Stop-Process -Id {ids} -Force")
+        else:
+            parts.append("PowerShell command to close them "
+                         "(force-quitting loses unsaved data):\n"
+                         f"Stop-Process -Id {ids} -Force")
+    if critical:
+        names = "、".join(sorted({holder.name for holder in critical})) if zh else \
+            ", ".join(sorted({holder.name for holder in critical}))
+        parts.append(f"{names} 是系统进程，不建议强制结束：等它自己释放，或重启后再弹。"
+                     if zh else
+                     f"{names} is a system process; do not force-quit it. Wait for it to "
+                     f"release the volume, or reboot and eject again.")
+    return "\n\n".join(parts)
+
+
+def find(letters: Iterable[str], timeout: float = 1.5) -> List[Holder]:
+    """查出占着这些盘符的进程；查不到返回空列表（任何异常都吃掉）。"""
     devices = volume_devices(letters)
     if not devices:
-        return ""
+        return []
     # 句柄枚举里任何一次系统调用都不允许拖住弹出流程：整体再套一层线程超时
-    box: Dict[str, List[Tuple[int, str]]] = {}
+    box: Dict[str, List[Holder]] = {}
 
     def run() -> None:
         try:
@@ -334,17 +400,50 @@ def describe(letters: Iterable[str], timeout: float = 1.5) -> str:
     worker = threading.Thread(target=run, name="qfe-owners", daemon=True)
     worker.start()
     worker.join(timeout + 0.5)
-    owners = box.get("owners") or []
-    if not owners:
-        return ""
-    listed_owners = owners[:MAX_LISTED]
-    extra = len(owners) - len(listed_owners)
-    if i18n.language() == "zh":
-        listed = "、".join(f"{name}（PID {pid}）" for pid, name in listed_owners)
-        if extra > 0:
-            listed += f" 等 {extra} 个进程"
-        return f"占用者：{listed}"
-    listed = ", ".join(f"{name} (PID {pid})" for pid, name in listed_owners)
-    if extra > 0:
-        listed += f" and {extra} more"
-    return f"Held by: {listed}"
+    return list(box.get("owners") or [])
+
+
+def describe(letters: Iterable[str], timeout: float = 1.5) -> str:
+    """说清谁占着这些盘符（可整段复制）；查不到返回空串（调用方退回通用文案）。"""
+    found = find(letters, timeout=timeout)
+    return _render(found) if found else ""
+
+
+def is_critical(holder: Holder) -> bool:
+    return _is_critical(holder)
+
+
+def killable(found: Iterable[Holder]) -> List[Holder]:
+    """能安全建议结束的那些（排除系统/自身进程）。"""
+    me = os.getpid()
+    return [holder for holder in found if holder.pid != me and not _is_critical(holder)]
+
+
+def terminate(found: Iterable[Holder]) -> Tuple[List[Holder], List[Holder]]:
+    """结束这些进程；返回 (已结束, 失败)。**调用方必须已经过用户确认。**"""
+    killed: List[Holder] = []
+    failed: List[Holder] = []
+    if not IS_WINDOWS:
+        return killed, list(found)
+    kernel32 = _kernel32()
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    for holder in found:
+        if _is_critical(holder) or holder.pid == os.getpid():
+            failed.append(holder)
+            continue
+        handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, holder.pid)
+        if not handle:
+            failed.append(holder)
+            continue
+        try:
+            if kernel32.TerminateProcess(handle, 1):
+                killed.append(holder)
+            else:
+                failed.append(holder)
+        finally:
+            kernel32.CloseHandle(handle)
+    return killed, failed

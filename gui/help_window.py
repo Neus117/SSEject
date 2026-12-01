@@ -25,7 +25,7 @@ _HELP_TEXT_ZH = """用途
 操作步骤
 1. 在列表中选择一个磁盘（默认可移动磁盘）。
 2. 点“弹出”。如果设备正被其他程序占用，程序会每隔 0.4 秒重试一次，最多约 10 秒。
-3. 成功时盘符消失、可以拔下；失败时设备保持原状，并会指出是哪个程序占着这块盘。
+3. 成功时盘符消失、可以拔下；失败时设备保持原状，并会指出是哪个程序占着这块盘（进程名、PID、完整路径），可以一键复制，或点弹窗里的「结束占用程序并重试」。
 
 说明
 · 磁盘操作需要管理员权限；未获得权限时以只读模式运行，仍可查看磁盘。
@@ -44,7 +44,8 @@ Steps
 2. Click “eject”. If another program is using the device, the tool retries once every
    0.4 seconds, for up to about 10 seconds.
 3. On success the drive letter disappears and the device can be unplugged. On failure the
-   device is left untouched and the tool names the program that holds it.
+   device is left untouched; the tool names the program that holds it (name, PID, full
+   path) and can copy that report or end the program and retry for you.
 
 Notes
 · Disk operations need administrator rights. Without them the tool runs read-only and can

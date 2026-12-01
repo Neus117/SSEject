@@ -41,7 +41,14 @@ def wrap_text(text: str, font, max_px: int) -> str:
     for paragraph in text.split("\n"):
         current = ""
         for char in paragraph:
-            if not current or font.measure(current + char) <= max_px:
+            if not current:
+                # 行首不许出现标点：粘回上一行（否则“：”会孤零零占一行）
+                if char in _NO_LINE_START and lines:
+                    lines[-1] += char
+                    continue
+                current = char
+                continue
+            if font.measure(current + char) <= max_px:
                 current += char
                 continue
             if char in _NO_LINE_START:
@@ -181,8 +188,22 @@ class Dialogs:
     def info(self, title: str, message: str) -> None:
         self._run(title, message, kind="info", buttons=[(L("确定", "OK"), True, True)], default=0)
 
-    def warning(self, title: str, message: str) -> None:
-        self._run(title, message, kind="warning", buttons=[(L("确定", "OK"), True, False)], default=0)
+    def warning(self, title: str, message: str, *, copy_text: Optional[str] = None,
+                action: Optional[tuple] = None) -> None:
+        """警告框。
+
+        * ``copy_text`` 非空：多一个「复制」按钮，把那一段完整放进剪贴板；
+        * ``action`` = ``(按钮文案, 回调)``：多一个普通按钮，点了先关窗再执行回调。
+          用来做“结束占用程序并重试”——**回调由调用方决定**，对话框不碰进程。
+        """
+        buttons = []
+        if action:
+            buttons.append((action[0], "action", False))
+        buttons.append((L("确定", "OK"), True, False))
+        value = self._run(title, message, kind="warning", buttons=buttons,
+                          default=len(buttons) - 1, copy_text=copy_text)
+        if value == "action" and action:
+            action[1]()
 
     def error(self, title: str, message: str) -> None:
         self._run(title, message, kind="error", buttons=[(L("确定", "OK"), True, False)], default=0)
@@ -195,7 +216,8 @@ class Dialogs:
 
     # -------------------------------------------------------------- 实现 --
     def _run(self, title: str, message: str, *, kind: str,
-             buttons: List[tuple], default: int) -> bool:
+             buttons: List[tuple], default: int,
+             copy_text: Optional[str] = None) -> bool:
         px = self.metrics.px
         palette = self.palette
         result = {"value": False}
@@ -235,6 +257,13 @@ class Dialogs:
         # 比 Windows 的对话框按钮窄太多。
         button_padding = (px(28), px(6))
         handlers = []
+        column = 0
+        if copy_text:
+            copy_button = ttk.Button(
+                row, text=L("复制", "Copy"), style="TButton", padding=button_padding,
+                command=lambda: self._copy(window, copy_button, copy_text))
+            copy_button.grid(row=0, column=0, padx=(0, px(8)))
+            column = 1
         for position, (label, value, accent) in enumerate(buttons):
             button = ttk.Button(
                 row, text=label,
@@ -242,7 +271,8 @@ class Dialogs:
                 padding=button_padding,
                 command=lambda v=value: self._finish(window, result, v),
             )
-            button.grid(row=0, column=position, padx=(px(8) if position else 0, 0))
+            button.grid(row=0, column=column + position,
+                        padx=(px(8) if position or column else 0, 0))
             handlers.append(button)
 
         default_button = handlers[default]
@@ -271,9 +301,16 @@ class Dialogs:
         """
         target = self.metrics.px(BADGE_SIZE)
         size = min(_BADGE_SIZES, key=lambda value: (abs(value - target), value))
-        key = (kind, size, self.palette.name)
-        if key in _IMAGE_CACHE:
-            return _IMAGE_CACHE[key]
+        # 缓存键带上 Tk 解释器身份：PhotoImage 属于创建它的解释器，
+        # 解释器销毁后旧图还在缓存里 → image.width() 抛 "application has been destroyed"
+        key = (id(self.parent.tk), kind, size, self.palette.name)
+        cached = _IMAGE_CACHE.get(key)
+        if cached is not None:
+            try:
+                cached.width()
+                return cached
+            except tk.TclError:      # 解释器已销毁：丢掉这条再重建
+                _IMAGE_CACHE.pop(key, None)
         image = None
         asset_kind = "warning" if kind == "question" else kind
         path = win32.asset_path("badges", f"{asset_kind}-{size}-{self.palette.name}.png")
@@ -304,6 +341,17 @@ class Dialogs:
             default_button.focus_set()
         except tk.TclError:  # pragma: no cover
             pass
+
+    def _copy(self, window: tk.Toplevel, button, text: str) -> None:
+        """把占用者整段放进剪贴板；按钮短暂变成“已复制”，不关窗。"""
+        try:
+            window.clipboard_clear()
+            window.clipboard_append(text)
+        except tk.TclError:  # pragma: no cover - 剪贴板被占用时不该影响对话框
+            return
+        original = button.cget("text")
+        button.configure(text=L("已复制", "Copied"))
+        window.after(1500, lambda: button.configure(text=original))
 
     @staticmethod
     def _finish(window: tk.Toplevel, result: dict, value) -> None:

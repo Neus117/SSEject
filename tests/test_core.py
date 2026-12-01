@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -435,8 +437,9 @@ class OwnersDescribeTest(unittest.TestCase):
 
     def test_describe_names_holders(self):
         with mock.patch.object(owners, "volume_devices", return_value={"H": "\\Device\\HarddiskVolume7"}), \
-                mock.patch.object(owners, "holders", return_value=[(1234, "explorer.exe"),
-                                                                   (99, "SearchIndexer.exe")]):
+                mock.patch.object(owners, "holders", return_value=[
+                    owners.Holder(1234, "explorer.exe", r"C:\\Windows\\explorer.exe"),
+                    owners.Holder(99, "SearchIndexer.exe", r"C:\\Windows\\System32\\SearchIndexer.exe")]):
             text = owners.describe(["H"])
         self.assertIn("explorer.exe", text)
         self.assertIn("1234", text)
@@ -457,7 +460,8 @@ class OwnersDescribeTest(unittest.TestCase):
             self.assertEqual(owners.describe(["H"]), "")
 
     def test_describe_caps_the_list(self):
-        many = [(index, f"prog{index}.exe") for index in range(10)]
+        many = [owners.Holder(index + 10, f"prog{index}.exe", rf"C:\\Apps\\prog{index}.exe")
+                for index in range(10)]
         with mock.patch.object(owners, "volume_devices", return_value={"H": "\\Device\\X"}), \
                 mock.patch.object(owners, "holders", return_value=many):
             text = owners.describe(["H"])
@@ -498,7 +502,166 @@ class WrapTextTest(unittest.TestCase):
             self.assertFalse(line.rstrip().endswith("Window"), wrapped)
             self.assertFalse(line.lstrip().startswith("s 搜索"), wrapped)
 
+    def test_punctuation_never_starts_a_line(self):
+        from gui.dialog import wrap_text
+        text = ("关闭它们的 PowerShell 命令（强制结束会丢失未保存的数据）：\n"
+                "Stop-Process -Id 1 -Force")
+        wrapped = wrap_text(text, self._Font(), 200)
+        for line in wrapped.splitlines():
+            self.assertNotIn(line[:1], "，。、；：？！）】》”’", wrapped)
+
     def test_breaks_very_long_token(self):
         from gui.dialog import wrap_text
         wrapped = wrap_text("x" * 30, self._Font(), 100)
         self.assertGreater(len(wrapped.splitlines()), 1)
+
+
+class OwnerReportTest(unittest.TestCase):
+    """占用者信息必须包含：完整路径、可直接粘贴的结束命令、系统进程只警告不命令。"""
+
+    def test_report_has_path_and_command(self):
+        holders = [owners.Holder(1234, "explorer.exe", r"C:\Windows\explorer.exe"),
+                   owners.Holder(5678, "SearchIndexer.exe", r"C:\Windows\System32\SearchIndexer.exe")]
+        text = owners._render(holders)
+        self.assertIn(r"C:\Windows\explorer.exe", text)
+        self.assertIn(r"C:\Windows\System32\SearchIndexer.exe", text)
+        self.assertIn("Stop-Process -Id 1234,5678 -Force", text)
+
+    def test_critical_process_is_not_killed(self):
+        holders = [owners.Holder(4, "System", ""), owners.Holder(700, "svchost.exe", r"C:\Windows\system32\svchost.exe")]
+        text = owners._render(holders)
+        self.assertNotIn("Stop-Process", text)
+        self.assertIn("系统进程", text)
+
+    def test_mixed_processes_command_only_for_killable(self):
+        holders = [owners.Holder(1234, "explorer.exe", r"C:\Windows\explorer.exe"),
+                   owners.Holder(4, "System", "")]
+        text = owners._render(holders)
+        self.assertIn("Stop-Process -Id 1234 -Force", text)
+        self.assertNotIn("1234,4", text)
+
+    def test_missing_path_is_explained(self):
+        text = owners._render([owners.Holder(999, "mystery.exe", "")])
+        self.assertIn("mystery.exe", text)
+        self.assertIn("路径不可用", text)
+
+
+class CopyButtonTest(unittest.TestCase):
+    """警告框带 copy_text 时，剪贴板里应当拿到同一段文本（不关窗）。"""
+
+    def test_clipboard_receives_report(self):
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            from gui import theme
+            from gui.dialog import Dialogs
+            dialogs = Dialogs(root, palette=theme.pick_palette("light"),
+                              metrics=theme.Metrics(root), fonts=theme.Fonts(root),
+                              icon_path=None)
+            payload = "占用者：\nexplorer.exe（PID 1234）\n  C:\\Windows\\explorer.exe"
+
+            def click_copy():
+                for child in root.winfo_children():
+                    if not isinstance(child, tk.Toplevel):
+                        continue
+                    for button in _descendants(child):
+                        try:
+                            if button.cget("text") in ("复制", "Copy"):
+                                button.invoke()
+                                child.destroy()
+                                return
+                        except tk.TclError:
+                            continue
+
+            root.after(400, click_copy)
+            dialogs.warning("测试", payload, copy_text=payload)
+            self.assertEqual(root.clipboard_get().strip(), payload.strip())
+        finally:
+            root.destroy()
+
+
+def _descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _descendants(child)
+
+
+class KillHoldersTest(unittest.TestCase):
+    """结束占用者：过滤掉系统/自身进程；真的能把进程杀掉。"""
+
+    def test_killable_filters_critical_and_self(self):
+        holders = [owners.Holder(4, "System", ""),
+                   owners.Holder(os.getpid(), "python.exe", ""),
+                   owners.Holder(1234, "explorer.exe", r"C:\Windows\explorer.exe")]
+        names = [item.name for item in owners.killable(holders)]
+        self.assertEqual(names, ["explorer.exe"])
+
+    def test_terminate_really_kills(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            time.sleep(0.4)
+            holder = owners.Holder(child.pid, "python.exe", sys.executable)
+            killed, failed = owners.terminate([holder])
+            self.assertEqual([item.pid for item in killed], [child.pid])
+            self.assertEqual(failed, [])
+            child.wait(timeout=5)
+            self.assertIsNotNone(child.returncode)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+    def test_terminate_refuses_critical(self):
+        killed, failed = owners.terminate([owners.Holder(4, "System", "")])
+        self.assertEqual(killed, [])
+        self.assertEqual([item.pid for item in failed], [4])
+
+
+class DialogActionTest(unittest.TestCase):
+    """带 action 的警告框：点那个按钮就执行回调，点确定不执行。"""
+
+    def _run_dialog(self, action_label, click_label):
+        import tkinter as tk
+        from gui import theme
+        from gui.dialog import Dialogs
+        root = tk.Tk()
+        root.withdraw()
+        calls = []
+        try:
+            dialogs = Dialogs(root, palette=theme.pick_palette("light"),
+                              metrics=theme.Metrics(root), fonts=theme.Fonts(root),
+                              icon_path=None)
+
+            def click():
+                for child in root.winfo_children():
+                    if not isinstance(child, tk.Toplevel):
+                        continue
+                    for widget in _walk(child):
+                        try:
+                            if widget.cget("text") == click_label:
+                                widget.invoke()
+                                return
+                        except (tk.TclError, AttributeError):
+                            continue
+
+            root.after(400, click)
+            dialogs.warning("测试", "占用者：a.exe（PID 1）",
+                            action=(action_label, lambda: calls.append("action")))
+            return calls
+        finally:
+            root.destroy()
+
+    def test_action_button_invokes_callback(self):
+        calls = self._run_dialog("结束占用程序并重试", "结束占用程序并重试")
+        self.assertEqual(calls, ["action"])
+
+    def test_ok_does_not_invoke_callback(self):
+        calls = self._run_dialog("结束占用程序并重试", "确定")
+        self.assertEqual(calls, [])
+
+
+def _walk(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _walk(child)

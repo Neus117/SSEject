@@ -25,10 +25,11 @@ import threading
 import time
 import tkinter as tk
 from datetime import datetime
+from functools import partial
 from tkinter import ttk
 from typing import Callable, List, Optional
 
-from core import applog, disk_query, diskpart_ops, eject, i18n, settings, version
+from core import applog, disk_query, diskpart_ops, eject, i18n, owners, settings, version
 from core.disk_query import DiskInfo
 from core.i18n import L
 from gui import theme, win32
@@ -592,7 +593,7 @@ class MainWindow:
         button.state(["!disabled"] if enabled else ["disabled"])
 
     # -------------------------------------------------------------- 操作 --
-    def _start_action(self, kind: str) -> None:
+    def _start_action(self, kind: str, *, confirmed: bool = False) -> None:
         if self.busy:
             return
         disk = self._selected_disk()
@@ -620,7 +621,7 @@ class MainWindow:
                   "or ejected."),
             )
             return
-        if kind in _ACTION_CONFIRM:
+        if kind in _ACTION_CONFIRM and not confirmed:
             name = f"{disk.index}（{disk.letters_text}）" if i18n.language() == "zh" \
                 else f"{disk.index} ({disk.letters_text})"
             if not self.dialogs.confirm(
@@ -665,6 +666,28 @@ class MainWindow:
         self.dialogs.error(L("操作失败", "Failed"), str(error))
         self.refresh_disks()
 
+    def _kill_and_retry(self, kind: str, killable) -> None:
+        """用户在弹窗里点了“结束占用程序并重试”：结束进程，再跑一次同样的操作。"""
+        killed, failed = owners.terminate(killable)
+        for item in killed:
+            self._log(L(f"已结束占用进程：{item.name}（PID {item.pid}）",
+                        f"Ended the program holding the disk: {item.name} (PID {item.pid})"),
+                      "warn")
+        for item in failed:
+            self._log(L(f"结束进程失败：{item.name}（PID {item.pid}）",
+                        f"Could not end {item.name} (PID {item.pid})"), "error")
+        if not killed:
+            self.dialogs.warning(
+                L("没能结束占用进程", "Could not end the program"),
+                L("系统拒绝了结束请求（通常是权限或进程已退出）。\n"
+                  "可以按日志里的 PowerShell 命令手动结束。",
+                  "The system refused to end it (usually a permission issue, or the process "
+                  "already exited).\nUse the PowerShell command in the copied text instead."))
+            return
+        self._log(L("占用进程已结束，重新尝试弹出…", "Holding program ended; retrying eject…"), "info")
+        # 用户刚点过“结束占用程序并重试”，不再问第二遍
+        self._start_action(kind, confirmed=True)
+
     def _action_done(self, kind: str, disk: DiskInfo, result, elapsed: float) -> None:
         self._set_busy(False)
         success = bool(result.success)
@@ -683,8 +706,17 @@ class MainWindow:
         self.status_var.set(L("已弹出", "Ejected") if success
                             else L("弹出未成功", "Eject failed"))
         if not success:
+            holders_text = getattr(result, "owners", "")
+            found = tuple(getattr(result, "holders", ()) or ())
+            killable = owners.killable(found)
+            action = None
+            if killable:
+                action = (L(f"结束占用程序并重试（{len(killable)} 个）",
+                            f"End holding program(s) and retry ({len(killable)})"),
+                          partial(self._kill_and_retry, kind, killable))
             self.dialogs.warning(L("没能弹出", "Could not eject"),
-                                 hint or L("设备仍在使用中。", "The device is still in use."))
+                                 hint or L("设备仍在使用中。", "The device is still in use."),
+                                 copy_text=holders_text or None, action=action)
         self.refresh_disks()
 
     # -------------------------------------------------------------- 日志 --
